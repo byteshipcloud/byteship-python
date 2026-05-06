@@ -22,7 +22,7 @@ class ByteshipPythonSDKTests(unittest.TestCase):
             storage_requests.append({"body": body})
             write_json(handler, 200, {})
 
-        with test_server(handle_storage) as storage:
+        with running_server(handle_storage) as storage:
 
             def handle_api(handler: BaseHTTPRequestHandler) -> None:
                 self.assertEqual(
@@ -34,12 +34,12 @@ class ByteshipPythonSDKTests(unittest.TestCase):
                     "byteship-python/0.1.0",
                 )
 
-                if handler.command == "POST" and handler.path == "/v1/uploads":
+                if handler.command == "PUT" and handler.path == "/v1/files/uploads/note.txt":
                     payload = read_json(handler)
                     self.assertEqual(payload["byteSize"], len(b"hello byteship"))
                     self.assertEqual(payload["contentType"], "text/plain")
-                    self.assertEqual(payload["filename"], "note.txt")
-                    self.assertEqual(payload["folder"], "uploads")
+                    self.assertNotIn("filename", payload)
+                    self.assertNotIn("folder", payload)
                     self.assertEqual(payload["visibility"], "public")
                     write_json(
                         handler,
@@ -49,7 +49,7 @@ class ByteshipPythonSDKTests(unittest.TestCase):
                                 "id": "file_123",
                                 "path": "uploads/note.txt",
                                 "status": "pending",
-                                "url": "https://cdn.byteship.cloud/f/file_123/note.txt",
+                                "url": "https://cdn.byteship.cloud/f/p_x7K9mQ/uploads/note.txt",
                             },
                             "upload": {
                                 "expiresAt": "2026-05-06T12:00:00Z",
@@ -82,7 +82,7 @@ class ByteshipPythonSDKTests(unittest.TestCase):
                                 "id": "file_123",
                                 "path": "uploads/note.txt",
                                 "status": "ready",
-                                "url": "https://cdn.byteship.cloud/f/file_123/note.txt",
+                                "url": "https://cdn.byteship.cloud/f/p_x7K9mQ/uploads/note.txt",
                                 "visibility": "public",
                             },
                             "upload": {
@@ -95,14 +95,14 @@ class ByteshipPythonSDKTests(unittest.TestCase):
 
                 handler.send_error(404)
 
-            with test_server(handle_api) as api:
+            with running_server(handle_api) as api:
                 client = ByteshipClient(api_key="bs_test_key", base_url=api.url)
                 progress = []
                 uploaded = client.upload(
                     io.BytesIO(b"hello byteship"),
                     filename="note.txt",
                     content_type="text/plain",
-                    folder="uploads",
+                    path="uploads/note.txt",
                     visibility=Visibility.PUBLIC,
                     on_progress=progress.append,
                 )
@@ -128,7 +128,7 @@ class ByteshipPythonSDKTests(unittest.TestCase):
                 )
                 return
 
-            if handler.command == "GET" and handler.path == "/v1/files/file_123":
+            if handler.command == "GET" and handler.path == "/v1/files/uploads/note.txt":
                 write_json(
                     handler,
                     200,
@@ -149,7 +149,10 @@ class ByteshipPythonSDKTests(unittest.TestCase):
                 )
                 return
 
-            if handler.command == "POST" and handler.path == "/v1/files/file_123/signed-url":
+            if (
+                handler.command == "POST"
+                and handler.path == "/v1/files/uploads/note.txt/signed-url"
+            ):
                 write_json(
                     handler,
                     200,
@@ -157,32 +160,41 @@ class ByteshipPythonSDKTests(unittest.TestCase):
                         "signedUrl": {
                             "expiresAt": "2026-05-06T12:15:00Z",
                             "fileId": "file_123",
-                            "url": "https://cdn.byteship.cloud/f/file_123/note.txt?token=test",
+                            "path": "uploads/note.txt",
+                            "url": "https://cdn.byteship.cloud/f/p_x7K9mQ/uploads/note.txt?token=test",
                         }
                     },
                 )
                 return
 
-            if handler.command == "DELETE" and handler.path == "/v1/files/file_123":
+            if handler.command == "DELETE" and handler.path == "/v1/files/uploads/note.txt":
                 write_json(
                     handler,
                     200,
-                    {"file": {"id": "file_123", "status": "deleted"}},
+                    {
+                        "file": {
+                            "id": "file_123",
+                            "path": "uploads/note.txt",
+                            "status": "deleted",
+                        }
+                    },
                 )
                 return
 
             handler.send_error(404)
 
-        with test_server(handle_api) as api:
+        with running_server(handle_api) as api:
             client = ByteshipClient(api_key="bs_test_key", base_url=api.url)
             token = client.create_upload_token(folder="uploads")
-            file = client.get_file("file_123")
-            signed = client.create_signed_url("file_123", expires_in_seconds=900)
-            deleted = client.delete_file("file_123")
+            file = client.get_file("uploads/note.txt")
+            signed = client.create_signed_url("uploads/note.txt", expires_in_seconds=900)
+            deleted = client.delete_file("uploads/note.txt")
 
         self.assertEqual(token.upload_token.token, "bsut_test")
         self.assertEqual(file.file.visibility, Visibility.PRIVATE)
         self.assertEqual(signed.signed_url.file_id, "file_123")
+        self.assertEqual(signed.signed_url.path, "uploads/note.txt")
+        self.assertEqual(deleted.file.path, "uploads/note.txt")
         self.assertEqual(deleted.file.status.value, "deleted")
 
     def test_api_error_includes_code_status_and_details(self) -> None:
@@ -193,7 +205,7 @@ class ByteshipPythonSDKTests(unittest.TestCase):
                 {"error": "upload_too_large", "maxUploadBytes": 1024},
             )
 
-        with test_server(handle_api) as api:
+        with running_server(handle_api) as api:
             client = ByteshipClient(api_key="bs_test_key", base_url=api.url)
             with self.assertRaises(ByteshipError) as raised:
                 client.create_upload(
@@ -207,11 +219,14 @@ class ByteshipPythonSDKTests(unittest.TestCase):
         self.assertEqual(raised.exception.details["maxUploadBytes"], 1024)
 
     def test_upload_many_collects_success_and_failure(self) -> None:
+        seen_paths = {}
+
         class FakeClient(ByteshipClient):
             def __init__(self) -> None:
                 pass
 
             def upload(self, file: io.BytesIO, **kwargs: Any):  # type: ignore[override]
+                seen_paths[kwargs["filename"]] = kwargs.get("path")
                 if kwargs["filename"] == "bad.txt":
                     raise ByteshipError("upload_failed", "Upload failed")
                 return type(
@@ -236,12 +251,17 @@ class ByteshipPythonSDKTests(unittest.TestCase):
                 byteship_input(b"no", "bad.txt"),
             ],
             concurrency=2,
+            path_prefix="gallery",
             visibility=Visibility.PUBLIC,
         )
 
         self.assertEqual([result.status for result in results], ["fulfilled", "rejected"])
         self.assertEqual(results[0].file.id, "ok.txt")
         self.assertIsInstance(results[1].error, ByteshipError)
+        self.assertEqual(
+            seen_paths,
+            {"bad.txt": "gallery/bad.txt", "ok.txt": "gallery/ok.txt"},
+        )
 
 
 def byteship_input(content: bytes, filename: str):
@@ -293,7 +313,7 @@ class RunningServer:
         return Handler
 
 
-def test_server(handler_fn) -> RunningServer:
+def running_server(handler_fn) -> RunningServer:
     return RunningServer(handler_fn)
 
 

@@ -108,6 +108,7 @@ class CompleteUploadResponse:
 class SignedURL:
     expires_at: datetime
     file_id: str
+    path: Optional[str]
     url: str
 
 
@@ -138,6 +139,7 @@ class GetFileResponse:
 @dataclass(frozen=True)
 class DeletedFile:
     id: str
+    path: Optional[str]
     status: FileStatus
 
 
@@ -162,6 +164,7 @@ class UploadInput:
     checksum_sha256: Optional[str] = None
     folder: Optional[str] = None
     metadata: Optional[Mapping[str, Any]] = None
+    path: Optional[str] = None
     visibility: Optional[Visibility] = None
 
 
@@ -272,6 +275,28 @@ class ByteshipClient:
         data = self._request_json("POST", "/v1/uploads", payload)
         return _create_upload_response(data)
 
+    def create_file_upload(
+        self,
+        path: str,
+        *,
+        byte_size: int,
+        content_type: str,
+        checksum_sha256: Optional[str] = None,
+        metadata: Optional[Mapping[str, Any]] = None,
+        visibility: Optional[Visibility] = None,
+    ) -> CreateUploadResponse:
+        payload = _omit_none(
+            {
+                "byteSize": byte_size,
+                "checksumSha256": checksum_sha256,
+                "contentType": content_type,
+                "metadata": metadata,
+                "visibility": visibility,
+            }
+        )
+        data = self._request_json("PUT", f"/v1/files/{_quote_file_path(path)}", payload)
+        return _create_upload_response(data)
+
     def complete_upload(
         self,
         upload_id: str,
@@ -288,14 +313,14 @@ class ByteshipClient:
 
     def create_signed_url(
         self,
-        file_id: str,
+        file_path_or_id: str,
         *,
         expires_in_seconds: Optional[int] = None,
     ) -> CreateSignedURLResponse:
         payload = _omit_none({"expiresInSeconds": expires_in_seconds})
         data = self._request_json(
             "POST",
-            f"/v1/files/{quote(file_id)}/signed-url",
+            f"/v1/files/{_quote_file_path(file_path_or_id)}/signed-url",
             payload,
         )
         signed_url = data["signedUrl"]
@@ -303,12 +328,13 @@ class ByteshipClient:
             signed_url=SignedURL(
                 expires_at=_parse_datetime(signed_url["expiresAt"]),
                 file_id=signed_url["fileId"],
+                path=signed_url.get("path"),
                 url=signed_url["url"],
             )
         )
 
-    def get_file(self, file_id: str) -> GetFileResponse:
-        data = self._request_json("GET", f"/v1/files/{quote(file_id)}")
+    def get_file(self, file_path_or_id: str) -> GetFileResponse:
+        data = self._request_json("GET", f"/v1/files/{_quote_file_path(file_path_or_id)}")
         file = data["file"]
         return GetFileResponse(
             file=File(
@@ -325,12 +351,13 @@ class ByteshipClient:
             )
         )
 
-    def delete_file(self, file_id: str) -> DeleteFileResponse:
-        data = self._request_json("DELETE", f"/v1/files/{quote(file_id)}")
+    def delete_file(self, file_path_or_id: str) -> DeleteFileResponse:
+        data = self._request_json("DELETE", f"/v1/files/{_quote_file_path(file_path_or_id)}")
         file = data["file"]
         return DeleteFileResponse(
             file=DeletedFile(
                 id=file["id"],
+                path=file.get("path"),
                 status=FileStatus(file["status"]),
             )
         )
@@ -345,6 +372,7 @@ class ByteshipClient:
         checksum_sha256: Optional[str] = None,
         folder: Optional[str] = None,
         metadata: Optional[Mapping[str, Any]] = None,
+        path: Optional[str] = None,
         visibility: Optional[Visibility] = None,
         on_progress: Optional[Callable[[UploadProgress], None]] = None,
     ) -> UploadedFile:
@@ -352,15 +380,25 @@ class ByteshipClient:
         resolved_content_type = _resolve_content_type(resolved_filename, content_type)
         resolved_byte_size = _resolve_byte_size(file, byte_size)
 
-        created = self.create_upload(
-            byte_size=resolved_byte_size,
-            checksum_sha256=checksum_sha256,
-            content_type=resolved_content_type,
-            filename=resolved_filename,
-            folder=folder,
-            metadata=metadata,
-            visibility=visibility,
-        )
+        if path is None:
+            created = self.create_upload(
+                byte_size=resolved_byte_size,
+                checksum_sha256=checksum_sha256,
+                content_type=resolved_content_type,
+                filename=resolved_filename,
+                folder=folder,
+                metadata=metadata,
+                visibility=visibility,
+            )
+        else:
+            created = self.create_file_upload(
+                path,
+                byte_size=resolved_byte_size,
+                checksum_sha256=checksum_sha256,
+                content_type=resolved_content_type,
+                metadata=metadata,
+                visibility=visibility,
+            )
 
         self._upload_to_url(
             created.upload.url,
@@ -384,6 +422,7 @@ class ByteshipClient:
         concurrency: int = 3,
         folder: Optional[str] = None,
         metadata: Optional[Mapping[str, Any]] = None,
+        path_prefix: Optional[str] = None,
         visibility: Optional[Visibility] = None,
         on_file_progress: Optional[Callable[[UploadManyProgress], None]] = None,
     ) -> list[UploadManyResult]:
@@ -417,6 +456,7 @@ class ByteshipClient:
                     folder=item.folder if item.folder is not None else folder,
                     metadata=item.metadata if item.metadata is not None else metadata,
                     on_progress=progress,
+                    path=item.path or _join_file_path(path_prefix, item.filename),
                     visibility=(
                         item.visibility if item.visibility is not None else visibility
                     ),
@@ -649,6 +689,26 @@ def _progress_percent(loaded: int, total: int) -> float:
 
 def _omit_none(values: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in values.items() if value is not None}
+
+
+def _quote_file_path(path: str) -> str:
+    return "/".join(
+        quote(segment)
+        for segment in path.strip("/").split("/")
+        if segment
+    )
+
+
+def _join_file_path(prefix: Optional[str], filename: Optional[str]) -> Optional[str]:
+    if not prefix:
+        return None
+    name = filename or "upload"
+    return "/".join(
+        segment
+        for value in (prefix, name)
+        for segment in value.strip("/").split("/")
+        if segment
+    )
 
 
 def _read_json(body: bytes) -> Mapping[str, Any]:

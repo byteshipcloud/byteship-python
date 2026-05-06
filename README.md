@@ -13,7 +13,7 @@ with open("photo.jpg", "rb") as photo:
         photo,
         filename="photo.jpg",
         content_type="image/jpeg",
-        folder="uploads",
+        path="uploads/photo.jpg",
         visibility=Visibility.PUBLIC,
     )
 
@@ -40,12 +40,12 @@ with open("contract.pdf", "rb") as document:
         document,
         filename="contract.pdf",
         content_type="application/pdf",
-        folder="contracts",
+        path="contracts/contract.pdf",
         visibility=Visibility.PRIVATE,
     )
 
 signed_url = client.create_signed_url(
-    private_file.id,
+    private_file.path,
     expires_in_seconds=15 * 60,
 )
 
@@ -57,7 +57,7 @@ print(signed_url.signed_url.url)
 - `upload` creates an upload session, streams bytes to storage, and completes it.
 - `upload_many` uploads batches with bounded concurrency.
 - `create_upload_token` mints scoped browser upload tokens from trusted server code.
-- `create_upload` and `complete_upload` expose the lower-level upload lifecycle.
+- `create_file_upload`, `create_upload`, and `complete_upload` expose the lower-level upload lifecycle.
 - `get_file`, `create_signed_url`, and `delete_file` cover file management and private delivery.
 - `ByteshipError` exposes structured API errors with `code`, `status`, and `details`.
 - No runtime dependencies; the SDK uses the Python standard library.
