@@ -21,15 +21,38 @@ jobs:
           path: junit.xml
   deploy:
     docker:
-      - image: cimg/base:stable
+      - image: cimg/python:3.9-node
     steps:
+      - checkout
       - run:
-          name: deploy
-          command: '#e.g. ./deploy.sh'
+          name: Upgrade pip
+          command: python -m pip install --upgrade pip
+      - run:
+          name: Install publishing dependencies
+          command: python -m pip install -U build twine
+      - run:
+          name: Build package
+          command: python -m build
+      - run:
+          name: Check package
+          command: python -m twine check dist/*
+      - run:
+          name: Publish to PyPI
+          command: |
+            test -n "$PYPI_API_TOKEN"
+            TWINE_USERNAME=__token__ TWINE_PASSWORD="$PYPI_API_TOKEN" python -m twine upload dist/*
 workflows:
   build-and-test:
     jobs:
-      - test-python
-    # - deploy:
-    #     requires:
-    #       - test-python
+      - test-python:
+          filters:
+            tags:
+              only: /^v.*/
+      - deploy:
+          requires:
+            - test-python
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v.*/

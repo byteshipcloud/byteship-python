@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 DEFAULT_BASE_URL = "https://api.byteship.dev"
 UPLOAD_CHUNK_SIZE = 64 * 1024
-USER_AGENT = "byteship-python/0.1.0"
+USER_AGENT = "byteship-python/0.1.1"
 
 
 class Visibility(str, Enum):

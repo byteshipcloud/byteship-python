@@ -17,7 +17,7 @@ class ByteshipPythonSDKTests(unittest.TestCase):
         def handle_storage(handler: BaseHTTPRequestHandler) -> None:
             self.assertEqual(handler.command, "PUT")
             self.assertEqual(handler.headers.get("content-type"), "text/plain")
-            self.assertEqual(handler.headers.get("user-agent"), "byteship-python/0.1.0")
+            self.assertEqual(handler.headers.get("user-agent"), "byteship-python/0.1.1")
             body = handler.rfile.read(int(handler.headers["content-length"]))
             storage_requests.append({"body": body})
             write_json(handler, 200, {})
@@ -31,7 +31,7 @@ class ByteshipPythonSDKTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     handler.headers.get("user-agent"),
-                    "byteship-python/0.1.0",
+                    "byteship-python/0.1.1",
                 )
 
                 if handler.command == "PUT" and handler.path == "/v1/files/uploads/note.txt":
